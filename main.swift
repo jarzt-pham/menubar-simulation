@@ -103,12 +103,11 @@ enum Activity: String, Codable, CaseIterable {
 }
 
 enum LifeEvent {
-    case caughtFish(Int), tooTired, wokeUp, bedtime, shiftOver, mealDone, cantAffordMeal, outOfGas
+    case tooTired, wokeUp, bedtime, shiftOver, mealDone, cantAffordMeal, outOfGas
     case graduated, outOfTuition
 
     var text: String {
         switch self {
-        case .caughtFish(let price): return "Caught a fish! +$\(price)"
         case .tooTired: return "Too tired, going to bed"
         case .wokeUp: return "Good morning!"
         case .bedtime: return "Bedtime"
@@ -135,7 +134,7 @@ struct Life: Codable {
     static let gasPerHour = 4.0
     static let carPrice = 300.0
     static let mealPrice = 10.0
-    static let catchesPerHour = 0.6
+    static let newSpeciesBonus = 20
     static let walkingEnergyRate = -1.5
 
     var money = 50.0
@@ -151,7 +150,19 @@ struct Life: Codable {
     var inCar = false
     var hasCar = false
     var studyHours = 0.0
+    var fishCaught: [String: Int] = [:]   // fish book: species → how many caught
     var lastUpdate = Date()
+
+    /// Sells a fish from the minigame. The first of each species also earns a bonus.
+    /// Returns the bonus paid (0 if the species was already in the fish book).
+    mutating func land(_ fish: Fish) -> Int {
+        let bonus = fishCaught[fish.rawValue, default: 0] == 0 ? Self.newSpeciesBonus : 0
+        fishCaught[fish.rawValue, default: 0] += 1
+        money += Double(fish.price + bonus)
+        return bonus
+    }
+
+    var speciesCaught: Int { Fish.allCases.filter { fishCaught[$0.rawValue, default: 0] > 0 }.count }
 
     var graduated: Bool { studyHours >= Self.studyHoursNeeded }
     var wage: Double { graduated ? Self.officeWage : Self.homeWage }
@@ -194,7 +205,8 @@ struct Life: Codable {
          "Energy: \(Int(energy))%  ·  Happiness: \(Int(happiness))%",
          graduated ? "Job: office ($\(Int(Self.officeWage))/h)"
                    : "Job: from home ($\(Int(Self.homeWage))/h) · School: \(Int(studyHours))/\(Int(Self.studyHoursNeeded)) h",
-         hasCar ? "Car: owned" : "Car: not yet ($\(Int(Self.carPrice)))"]
+         hasCar ? "Car: owned" : "Car: not yet ($\(Int(Self.carPrice)))",
+         "Fish book: \(speciesCaught)/\(Fish.allCases.count) species"]
     }
 
     /// Runs the simulation up to `now`.
@@ -277,11 +289,7 @@ struct Life: Codable {
                 events.append(.outOfGas)
             }
         case .fish:
-            if Double.random(in: 0..<1) < Self.catchesPerHour * dt {
-                let price = Int.random(in: 4...18)
-                money += Double(price)
-                events.append(.caughtFish(price))
-            }
+            break   // catches come from the fishing minigame
         case .eat:
             if activityTime >= 1 {
                 setGoal(.home)
@@ -437,7 +445,216 @@ extension Life {
         load(.inCar, into: &inCar)
         load(.hasCar, into: &hasCar)
         load(.studyHours, into: &studyHours)
+        load(.fishCaught, into: &fishCaught)
         load(.lastUpdate, into: &lastUpdate)
+    }
+}
+
+// MARK: - Fishing
+
+/// Everything that lives in the lake. Rarer fish are faster and leave a smaller catch zone.
+enum Fish: String, CaseIterable {
+    case minnow, perch, carp, bass, catfish, koi
+
+    var name: String {
+        switch self {
+        case .minnow: return "Minnow"
+        case .perch: return "Perch"
+        case .carp: return "Carp"
+        case .bass: return "Bass"
+        case .catfish: return "Catfish"
+        case .koi: return "Golden Koi"
+        }
+    }
+
+    var price: Int {
+        switch self {
+        case .minnow: return 4
+        case .perch: return 8
+        case .carp: return 12
+        case .bass: return 14
+        case .catfish: return 20
+        case .koi: return 60
+        }
+    }
+
+    /// How often it bites, relative to the others.
+    var weight: Double {
+        switch self {
+        case .minnow: return 35
+        case .perch: return 28
+        case .carp: return 15
+        case .bass: return 15
+        case .catfish: return 12
+        case .koi: return 3
+        }
+    }
+
+    var nightOnly: Bool { self == .catfish }
+
+    /// Swimming speed in the reel bar (bar widths per second) and how often it changes direction (per second).
+    var speed: Double {
+        switch self {
+        case .minnow: return 0.25
+        case .perch: return 0.3
+        case .carp: return 0.3
+        case .bass: return 0.4
+        case .catfish: return 0.45
+        case .koi: return 0.55
+        }
+    }
+
+    var restlessness: Double {
+        switch self {
+        case .minnow: return 0.5
+        case .perch: return 0.7
+        case .carp: return 0.5
+        case .bass: return 0.9
+        case .catfish: return 1
+        case .koi: return 1.3
+        }
+    }
+
+    /// Half the width of the catch zone (in bar widths).
+    var zoneHalfWidth: Double {
+        switch self {
+        case .minnow: return 0.16
+        case .perch: return 0.15
+        case .carp: return 0.14
+        case .bass: return 0.13
+        case .catfish: return 0.12
+        case .koi: return 0.11
+        }
+    }
+
+    static func random(hour: Double) -> Fish {
+        let night = hour >= 20 || hour < 5
+        let pool = allCases.filter { night || !$0.nightOnly }
+        var roll = Double.random(in: 0..<pool.reduce(0) { $0 + $1.weight })
+        for fish in pool {
+            roll -= fish.weight
+            if roll < 0 { return fish }
+        }
+        return .minnow
+    }
+}
+
+/// The fishing minigame, in real seconds:
+/// 1. wait for a bite (clicking now is too early),
+/// 2. the bobber dips: click within a second to hook the fish,
+/// 3. reel: hold to push the catch zone right, release to let it drift left.
+///    The catch meter fills while the fish is inside it (5 seconds to land it) and drains while it's
+///    outside, when the escape meter fills instead.
+struct FishingGame {
+    enum Phase: Equatable { case waiting, bite, hooked, reeling, resting }
+    enum Outcome { case tooEarly, hooked, missedBite, escaped, caught(Fish) }
+
+    static let biteWindow = 1.0
+    static let holdToCatch = 5.0
+    static let holdDrainRate = 1.0    // catch-meter seconds lost per second the fish is outside the zone
+
+    private(set) var phase = Phase.waiting
+    private(set) var timer = Double.random(in: 3...10)   // seconds left in the current phase
+    private(set) var fish = Fish.minnow
+    private(set) var zone = 0.5                          // catch zone center, 0…1 across the bar
+    private(set) var fishX = 0.5
+    private(set) var hold = 0.0                          // catch meter, in seconds (landed at `holdToCatch`)
+    private(set) var escape = 0.0                        // 0…1, the fish is gone at 1
+    private(set) var zoneSpeed = 0.0
+    private var fishTarget = 0.5
+
+    var fishInZone: Bool { abs(fishX - zone) <= fish.zoneHalfWidth }
+
+    /// A click on the water.
+    mutating func press() -> Outcome? {
+        switch phase {
+        case .waiting:
+            wait()
+            return .tooEarly
+        case .bite:
+            phase = .hooked
+            timer = 0.5
+            return .hooked
+        case .hooked, .reeling, .resting:
+            return nil
+        }
+    }
+
+    mutating func update(_ dt: Double, holding: Bool, hour: Double) -> Outcome? {
+        timer -= dt
+        switch phase {
+        case .waiting:
+            if timer <= 0 {
+                fish = .random(hour: hour)
+                phase = .bite
+                timer = Self.biteWindow
+            }
+        case .bite:
+            if timer <= 0 {
+                rest()
+                return .missedBite
+            }
+        case .hooked:
+            if timer <= 0 { startReeling() }
+        case .reeling:
+            return reel(dt, holding: holding)
+        case .resting:
+            if timer <= 0 { wait() }
+        }
+        return nil
+    }
+
+    private mutating func wait() {
+        phase = .waiting
+        timer = .random(in: 3...10)
+    }
+
+    private mutating func rest() {
+        phase = .resting
+        timer = 1.5
+    }
+
+    private mutating func startReeling() {
+        phase = .reeling
+        zone = 0.5
+        zoneSpeed = 0
+        fishX = .random(in: 0.2...0.8)
+        fishTarget = fishX
+        hold = 0
+        escape = 0
+    }
+
+    private mutating func reel(_ dt: Double, holding: Bool) -> Outcome? {
+        // The zone accelerates right while holding and drifts back left when released.
+        zoneSpeed = min(1, max(-1, zoneSpeed + (holding ? 3.5 : -3.5) * dt))
+        zone += zoneSpeed * dt
+        let half = fish.zoneHalfWidth
+        if zone < half { zone = half; zoneSpeed = max(0, zoneSpeed) }
+        if zone > 1 - half { zone = 1 - half; zoneSpeed = min(0, zoneSpeed) }
+
+        // The fish darts toward a target and picks a new one now and then.
+        let distance = fishTarget - fishX
+        fishX += (distance < 0 ? -1 : 1) * min(abs(distance), fish.speed * dt)
+        if abs(distance) < 0.01 || Double.random(in: 0..<1) < fish.restlessness * dt {
+            fishTarget = .random(in: 0.05...0.95)
+        }
+
+        if fishInZone {
+            hold += dt
+            escape = max(0, escape - dt * 0.1)
+        } else {
+            hold = max(0, hold - dt * Self.holdDrainRate)
+            escape += dt * 0.35
+        }
+        if hold >= Self.holdToCatch {
+            rest()
+            return .caught(fish)
+        }
+        if escape >= 1 {
+            rest()
+            return .escaped
+        }
+        return nil
     }
 }
 
@@ -576,7 +793,10 @@ final class LifeView: NSView, NSViewToolTipOwner {
     private var message: String?
     private var messageUntil = 0.0
     private var floaters: [(text: String, x: CGFloat, start: Double)] = []
-    private var catchStart = -10.0
+    private var fishing = FishingGame()
+    private var holding = false             // mouse held down on the scene (reels in the catch zone)
+    private var wasAtPond = false
+    private var catchShown: (fish: Fish, start: Double)?
     private var moneyMark = 0               // shows "+$5" while working each time this goes up
     private var lastHUDState: [Int] = []
 
@@ -659,7 +879,8 @@ final class LifeView: NSView, NSViewToolTipOwner {
                 : "Go to school: \(Int(life.studyHours))/\(Int(Life.studyHoursNeeded)) h studied, $\(Int(Life.tuitionPerHour))/h tuition."
         case .drive: hint = life.hasCar ? "Go for a drive: lots of fun, $\(Int(Life.gasPerHour))/h for gas."
                                         : "Buy a car for $\(Int(Life.carPrice)), then go for a drive."
-        case .fish: hint = "Go fishing at the lake. Sell what you catch."
+        case .fish: hint = "Go fishing at the lake: click when the bobber dips, then hold to reel. "
+            + "Fish book: \(life.speciesCaught)/\(Fish.allCases.count) species."
         case .eat: hint = "Eat at the diner: a $\(Int(Life.mealPrice)) meal that restores energy."
         case .sleep: hint = "Go to bed and rest."
         case .home: hint = ""
@@ -675,7 +896,16 @@ final class LifeView: NSView, NSViewToolTipOwner {
             return
         }
         guard let activity = button(at: convert(event.locationInWindow, from: nil)) else {
-            show("\(life.clockText) · \(life.doingText)")
+            if atPond {
+                holding = true
+                switch fishing.press() {
+                case .tooEarly?: show("Too early!")
+                default: break
+                }
+                needsDisplay = true
+            } else {
+                show("\(life.clockText) · \(life.doingText)")
+            }
             return
         }
         let previous = life
@@ -683,6 +913,10 @@ final class LifeView: NSView, NSViewToolTipOwner {
         if let text = life.choose(activity) { show(text) }
         handle(events, previous: previous)
         needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        holding = false
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -693,6 +927,7 @@ final class LifeView: NSView, NSViewToolTipOwner {
 
     /// Smooth while moving; calm scenes animate slowly anyway.
     private var framesPerSecond: Double {
+        if atPond { return fishing.phase == .waiting ? 15 : 30 }
         if !life.atSpot || life.place == .road || time - doorFadeStart < 0.4 { return 30 }
         return life.goal == .sleep ? 8 : 12
     }
@@ -743,11 +978,13 @@ final class LifeView: NSView, NSViewToolTipOwner {
 
     private func tick() {
         let now = CACurrentMediaTime()
-        time += min(now - lastFrame, 0.25)
+        let dt = min(now - lastFrame, 0.25)
+        time += dt
         lastFrame = now
 
         let previous = life
         handle(life.catchUp(), previous: previous)
+        updateFishing(dt)
         floaters.removeAll { time - $0.start > 1.2 }
         if message != nil && time > messageUntil { message = nil }
 
@@ -766,16 +1003,35 @@ final class LifeView: NSView, NSViewToolTipOwner {
         }
     }
 
+    /// At the end of the dock the view switches to a close-up of the pond for the minigame.
+    private var atPond: Bool { life.place == .street && life.atSpot && life.goal == .fish }
+
+    private func updateFishing(_ dt: Double) {
+        if atPond != wasAtPond {
+            wasAtPond = atPond
+            doorFadeStart = time
+            fishing = FishingGame()
+            holding = false
+        }
+        guard atPond else { return }
+        switch fishing.update(dt, holding: holding, hour: life.hourOfDay) {
+        case .missedBite?:
+            show("It spat out the bait")
+        case .escaped?:
+            show("It got away…")
+        case let .caught(fish)?:
+            let bonus = life.land(fish)
+            life.save()
+            catchShown = (fish, time)
+            show(bonus > 0 ? "New: \(fish.name)! +$\(fish.price) +$\(bonus)" : "\(fish.name)! +$\(fish.price)")
+        default:
+            break
+        }
+    }
+
     /// Reacts to simulation changes: messages, door fades, saving.
     private func handle(_ events: [LifeEvent], previous: Life) {
-        for event in events {
-            if case let .caughtFish(price) = event {
-                catchStart = time
-                floaters.append(("+$\(price)", CGFloat(World.fishingSpot - 24) - streetCamera, time))
-            } else {
-                show(event.text)
-            }
-        }
+        for event in events { show(event.text) }
         let mark = Int(life.money / 5)
         if life.goal == .work && life.atSpot && mark > moneyMark {
             floaters.append(("+$5", life.graduated ? 75 : 108, time))
@@ -877,6 +1133,7 @@ final class LifeView: NSView, NSViewToolTipOwner {
         ctx.clip()
         ctx.translateBy(x: rect.minX, y: rect.minY)
         switch life.place {
+        case .street where atPond: drawPond(ctx, h)
         case .street: drawStreet(ctx, h)
         case .house: drawHouse(ctx, h)
         case .office: drawOffice(ctx, h)
@@ -1228,8 +1485,6 @@ final class LifeView: NSView, NSViewToolTipOwner {
         }
         if life.inCar {
             drawCar(ctx, x: x, ground: gy - 1.2, wheelAngle: -life.x * 0.6, driver: true, facing: CGFloat(life.facing))
-        } else if life.atSpot && life.goal == .fish {
-            drawFisher(ctx, x: x, h)
         } else if life.atSpot && life.goal == .home {
             // strolls around the yard
             let phase = time * 0.45
@@ -1255,29 +1510,118 @@ final class LifeView: NSView, NSViewToolTipOwner {
         ctx.restoreGState()
     }
 
-    /// Sitting at the end of the dock, casting into the lake on the left.
-    private func drawFisher(_ ctx: CGContext, x: CGFloat, _ h: CGFloat) {
-        let surface = gy + 0.8
-        ctx.mirrored(around: x, facing: -1) {
-            let seat = gy + 0.9
-            let hand = pt(x + 3, seat + 3.4)
-            drawSeated(ctx, x: x, seat: seat, ground: gy - 2.5, hand: hand)
-            let tip = pt(x + 15, h - 4)
-            ctx.stroke([hand, tip], 0.7, C.rod.cg())
-            let bobber = pt(x + 24, surface + CGFloat(sin(time * 2.4)) * 0.4)
-            ctx.stroke([tip, bobber], 0.3, C.line.cg(0.7))
-            ctx.fillCircle(bobber, 0.9, C.bobber.cg())
-            ctx.fillCircle(pt(bobber.x, bobber.y + 0.7), 0.5, C.plate.cg())
+    // MARK: Fishing minigame
 
-            // a fish jumps out when something bites
-            let u = (time - catchStart) / 1.1
-            if (0..<1).contains(u) {
-                let fish = pt(bobber.x - 4 + CGFloat(u) * 8, surface - 1 + CGFloat(sin(u * .pi)) * 7)
-                ctx.setFillColor(C.fish.cg())
-                ctx.fillEllipse(in: CGRect(x: fish.x - 1.8, y: fish.y - 0.8, width: 3.6, height: 1.6))
-                ctx.fillPolygon([pt(fish.x - 1.5, fish.y), pt(fish.x - 3, fish.y + 1), pt(fish.x - 3, fish.y - 1)], C.fish.cg())
+    private func fishColor(_ fish: Fish) -> RGB {
+        switch fish {
+        case .minnow: return RGB(0xc3ced8)
+        case .perch: return RGB(0xd9b84a)
+        case .carp: return RGB(0xc98a4b)
+        case .bass: return RGB(0x5f8f4e)
+        case .catfish: return RGB(0x7a6a5c)
+        case .koi: return RGB(0xf29b30)
+        }
+    }
+
+    /// A fish seen from the side, centered at `c`, pointing in `facing`'s direction.
+    private func drawFish(_ ctx: CGContext, _ fish: Fish, at c: CGPoint, length: CGFloat, facing: CGFloat = 1) {
+        let color = fishColor(fish).cg()
+        ctx.mirrored(around: c.x, facing: facing) {
+            let body = CGRect(x: c.x - length * 0.4, y: c.y - length * 0.2, width: length * 0.8, height: length * 0.4)
+            ctx.setFillColor(color)
+            ctx.fillEllipse(in: body)
+            ctx.fillPolygon([pt(body.minX + length * 0.08, c.y), pt(c.x - length * 0.5, c.y + length * 0.2),
+                             pt(c.x - length * 0.5, c.y - length * 0.2)], color)
+            ctx.fillCircle(pt(body.maxX - length * 0.14, c.y + length * 0.05), max(0.3, length * 0.05), C.eye.cg())
+        }
+    }
+
+    /// Close-up of the pond: the bobber in the middle, and the reel bar while a fish is hooked.
+    private func drawPond(_ ctx: CGContext, _ h: CGFloat) {
+        let surfaceTop = h - 4
+        fillSky(ctx, CGRect(x: 0, y: surfaceTop, width: W, height: h - surfaceTop))
+        ctx.fill(CGRect(x: 0, y: surfaceTop - 0.5, width: W, height: 2.2), C.forest.mix(C.night, night * 0.5).cg())
+        ctx.fill(CGRect(x: 0, y: 0, width: W, height: surfaceTop - 0.5), C.water.mix(C.night, night * 0.6).cg())
+
+        // lily pads and reeds on the sides
+        for (x, y) in [(CGFloat(14), CGFloat(4)), (26, 9), (128, 5), (140, 10)] {
+            ctx.setFillColor(C.leaf.mix(C.night, night * 0.5).cg())
+            ctx.fillEllipse(in: CGRect(x: x - 3.5, y: y - 1, width: 7, height: 2))
+        }
+        for i in 0..<5 {
+            let x = CGFloat(2 + i * 2), sway = CGFloat(sin(time * 1.3 + Double(i))) * 0.6
+            ctx.stroke([pt(x, 0), pt(x + sway, surfaceTop - 2 - CGFloat(i % 2) * 2)], 0.7, C.forest.cg())
+            ctx.stroke([pt(W - x, 0), pt(W - x - sway, surfaceTop - 3 - CGFloat(i % 3))], 0.7, C.forest.cg())
+        }
+
+        // the bobber and its ripples
+        let bobber = pt(W / 2, h * 0.42)
+        let biting = fishing.phase == .bite
+        var dip = CGFloat(sin(time * 2)) * 0.3
+        if biting { dip = -1.8 + CGFloat(sin(time * 40)) * 0.5 }   // pulled under, shaking
+        let rippleCount = biting ? 3 : 2
+        for i in 0..<rippleCount {
+            let u = CGFloat((time * (biting ? 1.6 : 0.5) + Double(i) / Double(rippleCount)).truncatingRemainder(dividingBy: 1))
+            let rx = 2 + u * (biting ? 14 : 10)
+            ctx.setStrokeColor(C.wave.cg((1 - u) * 0.8))
+            ctx.setLineWidth(0.5)
+            ctx.strokeEllipse(in: CGRect(x: bobber.x - rx, y: bobber.y - 0.5 - rx * 0.3, width: rx * 2, height: rx * 0.6))
+        }
+        ctx.stroke([pt(0, h), pt(bobber.x * 0.5, h - 2), pt(bobber.x, bobber.y + 2 + dip)], 0.3, C.line.cg(0.6))
+        ctx.fillCircle(pt(bobber.x, bobber.y + dip), 1.6, C.plate.cg())
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: bobber.x - 2, y: bobber.y + dip, width: 4, height: 3))
+        ctx.fillCircle(pt(bobber.x, bobber.y + dip), 1.6, C.bobber.cg())
+        ctx.restoreGState()
+        ctx.fill(CGRect(x: bobber.x - 0.25, y: bobber.y + dip + 1.4, width: 0.5, height: 1.4), C.eye.cg())
+        if biting {
+            for i in 0..<5 {
+                let u = CGFloat((time * 3 + Double(i) / 5).truncatingRemainder(dividingBy: 1))
+                let side = CGFloat(i % 2 == 0 ? 1 : -1) * (1.5 + CGFloat(i) * 0.6)
+                ctx.fillCircle(pt(bobber.x + side * (1 + u * 2), bobber.y + sin(u * .pi) * 3), 0.45, C.plate.cg(1 - u))
             }
         }
+
+        drawNightTint(ctx, CGRect(x: 0, y: 0, width: W, height: h), strength: 0.25)
+
+        if fishing.phase == .hooked {
+            let mark = NSAttributedString(string: "!", attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .black),
+                .foregroundColor: NSColor.systemYellow,
+            ])
+            mark.draw(at: NSPoint(x: bobber.x + 3, y: bobber.y - 2))
+        }
+        if fishing.phase == .reeling { drawReelBar(ctx, h) }
+        if let shown = catchShown, time - shown.start < 1.6 {
+            let u = CGFloat((time - shown.start) / 1.6)
+            drawFish(ctx, shown.fish, at: pt(13, h * 0.3 + sin(u * .pi) * 6), length: 9, facing: -1)   // jumps left of the message
+        }
+    }
+
+    /// The reel bar: fish, catch zone, hold progress (green) and escape meter (red).
+    private func drawReelBar(_ ctx: CGContext, _ h: CGFloat) {
+        let bar = CGRect(x: 18, y: h * 0.5 - 3.5, width: W - 36, height: 7)
+        ctx.fillRound(bar.insetBy(dx: -1, dy: -1), 3, C.nightTint.cg(0.55))
+        let half = CGFloat(fishing.fish.zoneHalfWidth) * bar.width
+        let zoneX = bar.minX + CGFloat(fishing.zone) * bar.width
+        ctx.fillRound(CGRect(x: zoneX - half, y: bar.minY, width: half * 2, height: bar.height), 2.5,
+                      C.code.cg(fishing.fishInZone ? 0.75 : 0.4))
+        let wiggle = CGFloat(sin(time * 12)) * 0.4
+        drawFish(ctx, fishing.fish, at: pt(bar.minX + CGFloat(fishing.fishX) * bar.width, bar.midY + wiggle), length: 6,
+                 facing: sin(time * 3) > 0 ? 1 : -1)
+
+        let progress = CGFloat(fishing.hold / FishingGame.holdToCatch)
+        ctx.fillRound(CGRect(x: bar.minX, y: bar.maxY + 1.2, width: bar.width, height: 1.3), 0.6, C.plate.cg(0.3))
+        ctx.fillRound(CGRect(x: bar.minX, y: bar.maxY + 1.2, width: bar.width * progress, height: 1.3), 0.6, C.code.cg())
+        ctx.fillRound(CGRect(x: bar.minX, y: bar.minY - 2.5, width: bar.width, height: 1.3), 0.6, C.plate.cg(0.3))
+        ctx.fillRound(CGRect(x: bar.minX, y: bar.minY - 2.5, width: bar.width * CGFloat(min(1, fishing.escape)), height: 1.3),
+                      0.6, C.bobber.cg())
+
+        let hint = NSAttributedString(string: holding ? "▶" : "hold", attributes: [
+            .font: NSFont.systemFont(ofSize: 5, weight: .bold),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.8),
+        ])
+        hint.draw(at: NSPoint(x: bar.maxX + 2.5, y: bar.midY - hint.size().height / 2))
     }
 
     // MARK: Inside
@@ -1402,6 +1746,8 @@ final class LifeView: NSView, NSViewToolTipOwner {
         ctx.fillRound(CGRect(x: bx + 2, y: gy + 3, width: 34, height: 2), 0.8, C.sheet.cg())
         ctx.fillRound(CGRect(x: bx + 2.8, y: gy + 4.6, width: 6, height: 2.4), 1.1, C.pillow.cg())
 
+        drawAquarium(ctx, CGRect(x: 50, y: h - 7.5, width: 22, height: 5.5))
+
         // desk with a laptop, and its chair
         let dx: CGFloat = 98
         ctx.fill(CGRect(x: dx + 1.5, y: gy, width: 1.2, height: 5), C.desk.mix(C.eye, 0.2).cg())
@@ -1443,6 +1789,25 @@ final class LifeView: NSView, NSViewToolTipOwner {
             ])
             z.draw(at: NSPoint(x: bx + 8 + CGFloat(u) * 9, y: gy + 7 + CGFloat(u) * 7))
         }
+    }
+
+    /// The wall aquarium: one of each species in the fish book swims in it.
+    private func drawAquarium(_ ctx: CGContext, _ tank: CGRect) {
+        ctx.fillRound(tank.insetBy(dx: -0.8, dy: -0.8), 1, C.windowFrame.cg())
+        ctx.fill(tank, C.water.mix(C.glass, 0.35).cg())
+        ctx.fill(CGRect(x: tank.minX, y: tank.minY, width: tank.width, height: 0.9), C.bun.mix(C.plate, 0.4).cg())
+        ctx.saveGState()
+        ctx.clip(to: tank)
+        let collected = Fish.allCases.filter { life.fishCaught[$0.rawValue, default: 0] > 0 }
+        for (i, fish) in collected.enumerated() {
+            let phase = time * (0.35 + Double(i) * 0.07) + Double(i) * 1.7
+            let x = tank.minX + 2 + CGFloat((sin(phase) + 1) / 2) * (tank.width - 4)
+            let y = tank.minY + 1.8 + CGFloat(i % 3) * 1.2 + CGFloat(sin(phase * 2.3)) * 0.2
+            drawFish(ctx, fish, at: pt(x, y), length: fish == .koi ? 3.4 : 2.8, facing: cos(phase) >= 0 ? 1 : -1)
+        }
+        let bubble = CGFloat((time * 0.4).truncatingRemainder(dividingBy: 1))
+        ctx.fillCircle(pt(tank.maxX - 2, tank.minY + 1 + bubble * (tank.height - 1.5)), 0.35, C.plate.cg(0.7))
+        ctx.restoreGState()
     }
 
     /// A classroom. The chalkboard keeps one tally mark per hour studied.
@@ -1593,6 +1958,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for line in lifeView.statusLines {
             menu.addItem(NSMenuItem(title: line, action: nil, keyEquivalent: ""))
         }
+        let book = NSMenuItem(title: "Fish Book", action: nil, keyEquivalent: "")
+        book.submenu = NSMenu()
+        for fish in Fish.allCases {
+            let count = lifeView.life.fishCaught[fish.rawValue, default: 0]
+            let title = count > 0 ? "\(fish.name) ×\(count)  ·  $\(fish.price)"
+                                  : (fish.nightOnly ? "???  ·  bites at night" : "???")
+            book.submenu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        }
+        menu.addItem(.separator())
+        menu.addItem(book)
         menu.addItem(.separator())
         let startOver = NSMenuItem(title: "Start Over", action: nil, keyEquivalent: "")
         let confirm = NSMenu()

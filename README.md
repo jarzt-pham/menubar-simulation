@@ -40,12 +40,31 @@ The home, diner, school and office have insides: going through a door fades into
 | 💼 Work | **From home** at the desk next to the bed: +$8. After graduating, **at the office**: +$20. Pay drops to 50% when unhappy. Energy −6, happiness −4. An 8-hour shift, then home. |
 | 🎓 Study (school) | $2 tuition, energy −5, happiness −3. After 24 hours of school you graduate and 💼 takes you to the office. The chalkboard keeps a tally of your hours. |
 | 🚗 Drive (highway) | Buy a car for $300 first. Happiness +10, energy −3, $4 for gas. Drives home when the money runs out. |
-| 🐟 Fish (dock) | Happiness +6, energy −3, sometimes a fish worth $4–18 |
+| 🐟 Fish (dock) | Happiness +6, energy −3. Fish are caught by playing the fishing minigame (see below). |
 | 🍔 Eat (diner) | $10, paid at the table. Energy +30, happiness +8 over one hour, then walks home. |
 | 🌙 Sleep (bed) | Energy +12.5. The alarm rings at 6:00, but with low energy they sleep in until rested. |
 | 🏠 Home (yard) | Idle: energy −1, happiness −1. At 23:00 they go to bed on their own. |
 
 Walking costs a little energy (−1.5 per hour). If energy drops very low, the character heads home to bed by themselves.
+
+### Fishing
+
+At the end of the dock the view switches to a close-up of the pond, with the bobber in the middle:
+
+1. **Wait for a bite.** The bobber bobs gently for 3–10 seconds. Clicking now is too early, and the wait starts over.
+2. **Strike.** The bobber is pulled under and shakes. Click within about a second to hook the fish (a "!" pops up). Too slow, and it spits out the bait.
+3. **Reel it in.** A bar appears with the fish swimming back and forth. Hold the mouse to push the green catch zone right; release it and the zone drifts back left. While the fish is inside the zone, the green line on top fills up; a full line (5 seconds) lands the fish. When the fish slips out, the green line drains and the red escape meter below fills up instead. If the red meter fills, the fish gets away.
+
+| Fish | Price | Notes |
+| --- | --- | --- |
+| Minnow | $4 | Common, slow |
+| Perch | $8 | Common |
+| Carp | $12 | Slow but steady |
+| Bass | $14 | Quick |
+| Catfish | $20 | Only bites at night (20:00–5:00) |
+| Golden Koi | $60 | Rare, fast, small catch zone |
+
+Every catch is sold right away. The first of each species also pays a $20 bonus and goes into the **fish book** (right-click → Fish Book), and one of each species you've collected swims in the **aquarium** above your bed. Fish are only caught while you play, so fishing while away just keeps the character happy.
 
 ### Time and idle play
 
